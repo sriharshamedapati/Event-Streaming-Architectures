@@ -1,0 +1,171 @@
+version: '3.8'
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    networks:
+      - benchmark-net
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@kafka:29093'
+      KAFKA_LISTENERS: 'PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:29092'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - benchmark-net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+
+  producer:
+    build: .
+    container_name: order-producer
+    ports:
+      - "8000:8000"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - ORDER_TOPIC_NAME=orders
+      - ORDER_EXCHANGE_NAME=order-exchange
+      - LOG_LEVEL=INFO
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - benchmark-net
+    volumes:
+      - ./benchmarks/data:/app/benchmarks/data
+    command: python producer.py
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  inventory-service:
+    build: .
+    container_name: inventory-service
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - ORDER_TOPIC_NAME=orders
+      - ORDER_EXCHANGE_NAME=order-exchange
+      - LOG_LEVEL=INFO
+      - SERVICE_TYPE=inventory
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      producer:
+        condition: service_healthy
+    networks:
+      - benchmark-net
+    volumes:
+      - ./benchmarks/data:/app/benchmarks/data
+    command: python consumers.py
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  notification-service:
+    build: .
+    container_name: notification-service
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - ORDER_TOPIC_NAME=orders
+      - ORDER_EXCHANGE_NAME=order-exchange
+      - LOG_LEVEL=INFO
+      - SERVICE_TYPE=notification
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      producer:
+        condition: service_healthy
+    networks:
+      - benchmark-net
+    volumes:
+      - ./benchmarks/data:/app/benchmarks/data
+    command: python consumers.py
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  analytics-service:
+    build: .
+    container_name: analytics-service
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - ORDER_TOPIC_NAME=orders
+      - ORDER_EXCHANGE_NAME=order-exchange
+      - LOG_LEVEL=INFO
+      - SERVICE_TYPE=analytics
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      producer:
+        condition: service_healthy
+    networks:
+      - benchmark-net
+    volumes:
+      - ./benchmarks/data:/app/benchmarks/data
+    command: python consumers.py
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+networks:
+  benchmark-net:
+    name: benchmark-net
+    driver: bridge
